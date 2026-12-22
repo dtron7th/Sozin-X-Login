@@ -59,6 +59,7 @@ public final class LoginActivity extends Activity {
     private FrameLayout root;
     private TextView title, button, status;
     private View dot;
+    private CloseButton close;
     private LinearLayout statusRow;
     private LoaderView loader;
     private ImageView qrView;
@@ -156,6 +157,15 @@ public final class LoginActivity extends Activity {
         });
         root.addView(button);
 
+        close = new CloseButton(this);
+        close.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                finishAndRemoveTask();
+            }
+        });
+        root.addView(close);
+
         dot = new View(this);
         status = text(geist, "");
         statusRow = new LinearLayout(this);
@@ -220,7 +230,8 @@ public final class LoginActivity extends Activity {
         button.setBackground(pill(pillHeight));
         pillWidth = (int) Math.ceil(button.getPaint().measureText(button.getText().toString())) + 2 * pillPad;
         int edge = Math.round(h * 0.05f);
-        place(button, pillWidth, pillHeight, Gravity.TOP | Gravity.RIGHT, 0, edge, edge, 0);
+        place(button, pillWidth, pillHeight, Gravity.TOP | Gravity.LEFT, edge, edge, 0, 0);
+        place(close, pillHeight, pillHeight, Gravity.TOP | Gravity.RIGHT, 0, edge, edge, 0);
 
         size(status, pillHeight * 0.38f);
         int dotSize = Math.round(pillHeight * 0.24f);
@@ -228,7 +239,7 @@ public final class LoginActivity extends Activity {
         dotParams.rightMargin = Math.round(dotSize * 0.8f);
         dot.setLayoutParams(dotParams);
         // Same spot as the pill button, which it replaces.
-        place(statusRow, pillWidth, pillHeight, Gravity.TOP | Gravity.RIGHT, 0, edge, edge, 0);
+        place(statusRow, pillWidth, pillHeight, Gravity.TOP | Gravity.LEFT, edge, edge, 0, 0);
 
         int qr = Math.round(h * 0.345f);
         place(qrView, qr, qr, Gravity.TOP | Gravity.CENTER_HORIZONTAL, 0, Math.round(h * 0.571f), 0, 0);
