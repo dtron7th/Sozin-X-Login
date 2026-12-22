@@ -1,0 +1,5 @@
+build/
+# private signing key: never put these on GitHub
+signing/
+*.keystore
+*.jks
