@@ -3,7 +3,7 @@
 A small Android window for logging in to Sozin-X.
 
 1. Tap **Scan ID**. A small camera window opens.
-2. Point it at the PDF417 barcode on the back of the ID. This is the same scanner sozin-x.com uses.
+2. Point it at the PDF417 barcode on the back of the ID. It uses Android's own barcode reader when the device has it, plus zxing-cpp. Two pictures have to give the same 3 values before an ID is accepted.
 3. The title fades out, and the DN, DOB and Full Name fade in one by one.
 4. The loader runs while the 3 values are turned into a SHA-256 value.
 5. At 100%, the values fade out and the SHA-256 fades in as a QR code.
