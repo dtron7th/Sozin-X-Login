@@ -31,6 +31,7 @@ import android.view.Window;
 import android.view.WindowManager;
 import android.view.animation.AccelerateDecelerateInterpolator;
 import android.view.animation.DecelerateInterpolator;
+import android.view.animation.LinearInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.TextView;
@@ -61,7 +62,8 @@ public final class LoginActivity extends Activity {
     private static final long OUT_MS = 400;
     private static final long VALUE_IN_MS = 600;
     private static final long VALUE_GAP_MS = 500;   // the 3 values fade in this far apart
-    private static final long CONVERT_MS = 2400;
+    // The loader's time is split in half: first the card information, then the SHA-256.
+    private static final long HALF_MS = 3000;
     private static final long FADE_MS = 650;
     private static final long FLASH_MS = 700; // half a flash of "Updating..."
     private static final long UPDATE_MIN_MS = 2800; // a small update still shows a smooth loader
@@ -69,6 +71,7 @@ public final class LoginActivity extends Activity {
     private FrameLayout root;
     private TextView title, button, updatingText;
     private final TextView[] values = new TextView[3];
+    private HashView hashText;
     private FrameLayout scannerWindow;
     private IdScanner scanner;           // the open camera window
     private IdScanner warm;              // the next one, loaded ahead of time with its camera off
@@ -206,6 +209,10 @@ public final class LoginActivity extends Activity {
             root.addView(values[i]);
         }
 
+        hashText = new HashView(this, geist, INK);
+        hashText.setAlpha(0f);
+        root.addView(hashText);
+
         qrView = new ImageView(this);
         qrView.setScaleType(ImageView.ScaleType.FIT_CENTER);
         qrView.setContentDescription("Log in to Sozin-X");
@@ -291,6 +298,11 @@ public final class LoginActivity extends Activity {
             place(values[i], Math.round(w * 0.8f), ViewGroup.LayoutParams.WRAP_CONTENT,
                     Gravity.TOP | Gravity.LEFT, Math.round(w * 0.098f), Math.round(h * (0.285f + 0.077f * i)), 0, 0);
         }
+
+        // the SHA-256 takes the same spot as the card information
+        hashText.setTextSize(h * 0.048f);
+        place(hashText, Math.round(w * 0.8f), hashText.neededHeight(),
+                Gravity.TOP | Gravity.LEFT, Math.round(w * 0.098f), Math.round(h * 0.285f), 0, 0);
 
         // The camera window, measured from the orange box in the mockup.
         place(scannerWindow, Math.round(w * 0.577f), Math.round(h * 0.567f),
@@ -422,57 +434,82 @@ public final class LoginActivity extends Activity {
         if (!startWaitingUpdate() && code != null) reveal();
     }
 
-    /** Step 2: fade the title out, then fade the 3 values in one by one. */
-    private void showValues(final String dn, final String dob, final String name) {
+    /** Step 2: fade the title out, then show the 3 values and the SHA-256 made from them while the loader runs. */
+    private void showValues(String dn, String dob, String name) {
         busy = true;
         code = null;
         login = null;
-        title.animate().alpha(0f).setDuration(OUT_MS).setStartDelay(0);
-        String[] lines = {"DN: " + dn, "DOB: " + dob, "Full Name: " + name};
-        for (int i = 0; i < values.length; i++) {
-            values[i].setText(lines[i]);
-            values[i].setAlpha(0f);
-            values[i].animate().alpha(1f).setDuration(VALUE_IN_MS).setStartDelay(OUT_MS + i * VALUE_GAP_MS);
-        }
-        root.postDelayed(new Runnable() {
-            @Override
-            public void run() {
-                convert(dn, dob, name);
-            }
-        }, OUT_MS + (values.length - 1) * VALUE_GAP_MS + VALUE_IN_MS);
-    }
-
-    /** Step 3: the 3 values to SHA-256 to QR code, while the loader runs to 100%. */
-    private void convert(String dn, String dob, String name) {
         final String hash;
         final Bitmap made;
         try {
             hash = LoginCode.fromId(dn, dob, name);
             made = draw(LoginCode.qr(hash));
         } catch (Exception e) {
-            hideValues();
             busy = false;
             Toast.makeText(this, "That did not work. Scan your ID again.", Toast.LENGTH_LONG).show();
             startWaitingUpdate();
             return;
         }
+        title.animate().alpha(0f).setDuration(OUT_MS).setStartDelay(0);
+        String[] lines = {"DN: " + dn, "DOB: " + dob, "Full Name: " + name};
+        for (int i = 0; i < values.length; i++) {
+            values[i].animate().cancel();
+            values[i].setText(lines[i]);
+            values[i].setAlpha(0f);
+            values[i].animate().alpha(1f).setDuration(VALUE_IN_MS).setStartDelay(OUT_MS + i * VALUE_GAP_MS);
+        }
+        hashText.animate().cancel();
+        hashText.setAlpha(0f);
+        hashText.setHash(hash);
+        root.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                convert(hash, made);
+            }
+        }, OUT_MS);
+    }
+
+    /** Step 3: the loader. To 50% the card information shows; from 50% to 100% the SHA-256 is made. */
+    private void convert(final String hash, final Bitmap made) {
         loader.animate().cancel();
         loader.setProgress(0f);
         loader.setAlpha(1f);
-        run(0f, 1f, CONVERT_MS, new Runnable() {
+        loading = ValueAnimator.ofFloat(0f, 1f);
+        loading.setDuration(2 * HALF_MS);
+        loading.setInterpolator(new LinearInterpolator());
+        loading.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+            private boolean switched, done;
+
             @Override
-            public void run() {
-                code = made;
-                login = hash;
-                busy = false;
-                hideValues();
-                if (!startWaitingUpdate()) reveal();
+            public void onAnimationUpdate(ValueAnimator a) {
+                float at = (Float) a.getAnimatedValue();
+                loader.setProgress(at);
+                if (!switched && at >= 0.5f) {
+                    switched = true;
+                    fadeOutValues();
+                    hashText.animate().alpha(1f).setDuration(VALUE_IN_MS).setStartDelay(OUT_MS);
+                }
+                if (switched) hashText.setProgress((at - 0.5f) * 2f);
+                if (!done && a.getAnimatedFraction() >= 1f) {
+                    done = true;
+                    loader.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            code = made;
+                            login = hash;
+                            busy = false;
+                            hideHash();
+                            if (!startWaitingUpdate()) reveal();
+                        }
+                    });
+                }
             }
         });
+        loading.start();
     }
 
-    /** Fades the 3 values out, forgets them, and brings the title back. */
-    private void hideValues() {
+    /** Fades the 3 values out and forgets them. */
+    private void fadeOutValues() {
         for (final TextView value : values) {
             value.animate().alpha(0f).setDuration(OUT_MS).setStartDelay(0).withEndAction(new Runnable() {
                 @Override
@@ -481,6 +518,16 @@ public final class LoginActivity extends Activity {
                 }
             });
         }
+    }
+
+    /** Fades the SHA-256 out, forgets it, and brings the title back. */
+    private void hideHash() {
+        hashText.animate().alpha(0f).setDuration(OUT_MS).setStartDelay(0).withEndAction(new Runnable() {
+            @Override
+            public void run() {
+                hashText.setHash("");
+            }
+        });
         title.animate().alpha(1f).setDuration(FADE_MS).setStartDelay(OUT_MS);
     }
 
