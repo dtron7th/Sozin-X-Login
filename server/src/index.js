@@ -78,6 +78,7 @@ const readProfile = (body) => {
     return [name, body.gender, body.country, picture];
 };
 const FIELDS = 'name, gender, country, picture';
+const SHOWN = 'id, ' + FIELDS;    // what the website gets; the id is random and can't be used to log in
 
 const bearer = (request) => {
     const match = /^Bearer ([0-9a-f]{64})$/.exec(request.headers.get('authorization') || '');
@@ -114,7 +115,7 @@ const routes = {
     },
     // the account for a login code, or null when it is new
     'POST /lookup': async (request, body) => {
-        const found = await pool.query(`SELECT ${FIELDS} FROM accounts WHERE login_key = $1`, [loginKey(body.login)]);
+        const found = await pool.query(`SELECT ${SHOWN} FROM accounts WHERE login_key = $1`, [loginKey(body.login)]);
         return { account: found.rows[0] || null };
     },
     // the Login button: makes the account the first time, updates it after that
@@ -128,10 +129,10 @@ const routes = {
             const saved = await client.query(
                 `INSERT INTO accounts (login_key, ${FIELDS}) VALUES ($1, $2, $3, $4, $5)
                  ON CONFLICT (login_key) DO UPDATE SET name = $2, gender = $3, country = $4, picture = $5, updated_at = now(), last_login = now()
-                 RETURNING id, ${FIELDS}, (xmax = 0) AS created`, [key, ...profile]);
-            const { id, created, ...account } = saved.rows[0];
-            await client.query('DELETE FROM sessions WHERE account_id = $1 AND expires_at < now()', [id]);
-            await client.query(`INSERT INTO sessions (token_hash, account_id, expires_at) VALUES ($1, $2, now() + make_interval(days => $3))`, [tokenHash(token), id, SESSION_DAYS]);
+                 RETURNING ${SHOWN}, (xmax = 0) AS created`, [key, ...profile]);
+            const { created, ...account } = saved.rows[0];
+            await client.query('DELETE FROM sessions WHERE account_id = $1 AND expires_at < now()', [account.id]);
+            await client.query(`INSERT INTO sessions (token_hash, account_id, expires_at) VALUES ($1, $2, now() + make_interval(days => $3))`, [tokenHash(token), account.id, SESSION_DAYS]);
             await client.query('COMMIT');
             forgetStats();
             return { token, account, created };
@@ -144,7 +145,7 @@ const routes = {
     },
     'GET /account': async (request) => {
         const found = await pool.query(
-            `SELECT ${FIELDS} FROM accounts WHERE id = (SELECT account_id FROM sessions WHERE token_hash = $1 AND expires_at > now())`, [bearer(request)]);
+            `SELECT ${SHOWN} FROM accounts WHERE id = (SELECT account_id FROM sessions WHERE token_hash = $1 AND expires_at > now())`, [bearer(request)]);
         if (!found.rows.length) { throw new Refused(401, 'You were logged out. Scan your ID again.'); }
         return { account: found.rows[0] };
     },
@@ -152,7 +153,7 @@ const routes = {
         const session = bearer(request);
         const saved = await pool.query(
             `UPDATE accounts SET name = $2, gender = $3, country = $4, picture = $5, updated_at = now()
-             WHERE id = (SELECT account_id FROM sessions WHERE token_hash = $1 AND expires_at > now()) RETURNING ${FIELDS}`, [session, ...readProfile(body)]);
+             WHERE id = (SELECT account_id FROM sessions WHERE token_hash = $1 AND expires_at > now()) RETURNING ${SHOWN}`, [session, ...readProfile(body)]);
         if (!saved.rows.length) { throw new Refused(401, 'You were logged out. Scan your ID again.'); }
         return { account: saved.rows[0] };
     },
