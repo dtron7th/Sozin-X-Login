@@ -95,7 +95,7 @@ final class UpdateFeed {
         } finally {
             in.close();
         }
-        return DeviceCode.hex(digest.digest()).equalsIgnoreCase(info.sha256);
+        return LoginCode.hex(digest.digest()).equalsIgnoreCase(info.sha256);
     }
 
     private static HttpURLConnection open(String address) throws IOException {

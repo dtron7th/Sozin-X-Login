@@ -2,8 +2,10 @@ package com.sozinx.login;
 
 import android.animation.ObjectAnimator;
 import android.animation.ValueAnimator;
+import android.Manifest;
 import android.app.Activity;
 import android.content.Context;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
@@ -17,7 +19,9 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.os.Bundle;
 import android.os.SystemClock;
+import android.net.Uri;
 import android.provider.Settings;
+import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -29,8 +33,8 @@ import android.view.animation.AccelerateDecelerateInterpolator;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
-import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import com.google.zxing.common.BitMatrix;
 
@@ -50,20 +54,22 @@ public final class LoginActivity extends Activity {
     private static final long CHECK_EVERY_MS = 10 * 60 * 1000;
 
     private static final int INK = 0xFF16202B;
-    private static final int GREEN = 0xFF22B45A;
-    private static final int RED = 0xFFD64545;
 
-    private static final long TO_CONNECTED_MS = 700;
-    private static final long TO_DONE_MS = 1100;
+    private static final int CAMERA_REQUEST = 1;
+    private static final long OUT_MS = 400;
+    private static final long VALUE_IN_MS = 600;
+    private static final long VALUE_GAP_MS = 500;   // the 3 values fade in this far apart
+    private static final long CONVERT_MS = 2400;
     private static final long FADE_MS = 650;
     private static final long FLASH_MS = 700; // half a flash of "Updating..."
     private static final long UPDATE_MIN_MS = 2800; // a small update still shows a smooth loader
 
     private FrameLayout root;
-    private TextView title, button, status, updatingText;
-    private View dot;
+    private TextView title, button, updatingText;
+    private final TextView[] values = new TextView[3];
+    private FrameLayout scannerWindow;
+    private IdScanner scanner;
     private CloseButton close;
-    private LinearLayout statusRow;
     private LoaderView loader;
     private ImageView qrView;
     private ValueAnimator loading;
@@ -71,13 +77,13 @@ public final class LoginActivity extends Activity {
     private boolean busy;
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
-    private Bitmap code;                 // the finished QR code, once connected
+    private Bitmap code;                 // the finished QR code, once an ID is scanned
     private boolean visible;
     private boolean checking;
     private boolean updating;            // an update is downloading, so the QR code stays hidden
     private boolean askedPermission;
     private float shown;                 // how far the update loader has got
-    private UpdateFeed.Info waiting;     // an update found while the connect loader was running
+    private UpdateFeed.Info waiting;     // an update found while an ID was being scanned
     private File ready;                  // a downloaded update, ready to install
     private final Runnable checkAgain = new Runnable() {
         @Override
@@ -113,6 +119,7 @@ public final class LoginActivity extends Activity {
     protected void onStop() {
         visible = false;
         root.removeCallbacks(checkAgain);
+        if (scanner != null) cancelScan();
         // Android closes an app while it replaces it, so the new version goes in once the window is shut.
         if (Installer.canBeSilent(this)) installReady();
         super.onStop();
@@ -121,6 +128,7 @@ public final class LoginActivity extends Activity {
     @Override
     protected void onDestroy() {
         worker.shutdown();
+        if (scanner != null) closeScanner();
         if (flash != null) flash.cancel();
         if (loading != null) {
             loading.removeAllUpdateListeners();
@@ -150,14 +158,14 @@ public final class LoginActivity extends Activity {
         title = text(geist, "Sozin-X Login");
         root.addView(title);
 
-        button = text(geist, "Connect to device");
+        button = text(geist, "Scan ID");
         button.setGravity(Gravity.CENTER);
         button.setClickable(true);
         button.setFocusable(true);
         button.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                connect();
+                scanId();
             }
         });
         root.addView(button);
@@ -171,14 +179,12 @@ public final class LoginActivity extends Activity {
         });
         root.addView(close);
 
-        dot = new View(this);
-        status = text(geist, "");
-        statusRow = new LinearLayout(this);
-        statusRow.setGravity(Gravity.CENTER);
-        statusRow.addView(dot);
-        statusRow.addView(status);
-        statusRow.setAlpha(0f);
-        root.addView(statusRow);
+        for (int i = 0; i < values.length; i++) {
+            values[i] = text(geist, "");
+            values[i].setEllipsize(TextUtils.TruncateAt.END);
+            values[i].setAlpha(0f);
+            root.addView(values[i]);
+        }
 
         qrView = new ImageView(this);
         qrView.setScaleType(ImageView.ScaleType.FIT_CENTER);
@@ -197,6 +203,18 @@ public final class LoginActivity extends Activity {
         loader = new LoaderView(this);
         loader.setAlpha(0f);
         root.addView(loader);
+
+        scannerWindow = new FrameLayout(this);
+        scannerWindow.setBackgroundColor(Color.BLACK);
+        scannerWindow.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, Outline outline) {
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(14));
+            }
+        });
+        scannerWindow.setClipToOutline(true);
+        scannerWindow.setVisibility(View.INVISIBLE);
+        root.addView(scannerWindow);
     }
 
     private TextView text(Typeface font, String value) {
@@ -242,13 +260,15 @@ public final class LoginActivity extends Activity {
         place(button, pillWidth, pillHeight, Gravity.TOP | Gravity.LEFT, edge, edge, 0, 0);
         place(close, pillHeight, pillHeight, Gravity.TOP | Gravity.RIGHT, 0, edge, edge, 0);
 
-        size(status, pillHeight * 0.38f);
-        int dotSize = Math.round(pillHeight * 0.24f);
-        LinearLayout.LayoutParams dotParams = new LinearLayout.LayoutParams(dotSize, dotSize);
-        dotParams.rightMargin = Math.round(dotSize * 0.8f);
-        dot.setLayoutParams(dotParams);
-        // Same spot as the pill button, which it replaces.
-        place(statusRow, pillWidth, pillHeight, Gravity.TOP | Gravity.LEFT, edge, edge, 0, 0);
+        for (int i = 0; i < values.length; i++) {
+            size(values[i], h * 0.048f);
+            place(values[i], Math.round(w * 0.8f), ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.TOP | Gravity.LEFT, Math.round(w * 0.098f), Math.round(h * (0.285f + 0.077f * i)), 0, 0);
+        }
+
+        // The camera window, measured from the orange box in the mockup.
+        place(scannerWindow, Math.round(w * 0.577f), Math.round(h * 0.567f),
+                Gravity.TOP | Gravity.CENTER_HORIZONTAL, 0, Math.round(h * 0.188f), 0, 0);
 
         int qr = Math.round(h * 0.345f);
         place(qrView, qr, qr, Gravity.TOP | Gravity.CENTER_HORIZONTAL, 0, Math.round(h * 0.571f), 0, 0);
@@ -279,109 +299,152 @@ public final class LoginActivity extends Activity {
         return new RippleDrawable(ColorStateList.valueOf(0x2616202B), shape, null);
     }
 
-    /** Fades the pill button out and puts the dot and text in its place. */
-    private void showStatus(String label, int color) {
-        GradientDrawable circle = new GradientDrawable();
-        circle.setShape(GradientDrawable.OVAL);
-        circle.setColor(color);
-        dot.setBackground(circle);
-        status.setText(label);
-        statusRow.animate().cancel();
-        statusRow.setAlpha(0f);
-        statusRow.animate().alpha(1f).setDuration(300);
-        button.setEnabled(false);
-        button.animate().alpha(0f).setDuration(200).withEndAction(new Runnable() {
-            @Override
-            public void run() {
-                button.setVisibility(View.INVISIBLE);
-            }
-        });
-    }
-
-    /** Brings the pill button back so the user can try again. */
-    private void showButton() {
-        statusRow.animate().alpha(0f).setDuration(200);
-        button.animate().cancel();
-        button.setVisibility(View.VISIBLE);
-        button.setAlpha(0f);
-        button.setEnabled(true);
-        button.animate().alpha(1f).setDuration(300);
-    }
-
     // ---- the login steps ----
 
-    /** Step 1: find this device's ID. */
-    private void connect() {
-        if (busy) return;
-        busy = true;
-        if (updating) {
-            connectDuringUpdate();
+    /** Step 1: open the camera window. */
+    private void scanId() {
+        if (busy || updating || scanner != null) return;
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[] {Manifest.permission.CAMERA}, CAMERA_REQUEST);
             return;
         }
-        statusRow.animate().cancel();
-        statusRow.setAlpha(0f);
-        qrView.animate().cancel();
-        qrView.setVisibility(View.INVISIBLE);
+        hideCode();
+        try {
+            scanner = new IdScanner(this, new IdScanner.Listener() {
+                @Override
+                public void onScanned(String dn, String dob, String name) {
+                    closeScanner();
+                    showValues(dn, dob, name);
+                }
+
+                @Override
+                public void onClosed() {
+                    cancelScan();
+                }
+            });
+        } catch (RuntimeException e) {
+            // Android System WebView is turned off or being updated.
+            Toast.makeText(this, "The scanner could not start. Try again in a minute.", Toast.LENGTH_LONG).show();
+            cancelScan();
+            return;
+        }
+        scannerWindow.removeAllViews();
+        scannerWindow.addView(scanner, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        scannerWindow.animate().cancel();
+        scannerWindow.setAlpha(0f);
+        scannerWindow.setScaleX(0.94f);
+        scannerWindow.setScaleY(0.94f);
+        scannerWindow.setVisibility(View.VISIBLE);
+        scannerWindow.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(350)
+                .setInterpolator(new DecelerateInterpolator(2f));
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        if (request != CAMERA_REQUEST || results.length == 0) return;
+        if (results[0] == PackageManager.PERMISSION_GRANTED) {
+            scanId();
+            return;
+        }
+        Toast.makeText(this, "Allow the camera to scan your ID.", Toast.LENGTH_LONG).show();
+        if (!shouldShowRequestPermissionRationale(Manifest.permission.CAMERA)) {
+            // Android won't ask again, so open the app's settings page.
+            startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:" + getPackageName())));
+        }
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (scanner != null) {
+            cancelScan();
+        } else {
+            super.onBackPressed();
+        }
+    }
+
+    private void closeScanner() {
+        final IdScanner old = scanner;
+        scanner = null;
+        if (old == null) return;
+        scannerWindow.animate().cancel();
+        scannerWindow.animate().alpha(0f).setDuration(300).withEndAction(new Runnable() {
+            @Override
+            public void run() {
+                scannerWindow.setVisibility(View.INVISIBLE);
+            }
+        });
+        // The window stays black while it fades; the camera goes off right away.
+        scannerWindow.removeView(old);
+        old.close();
+    }
+
+    /** Closed without a scan: put things back the way they were. */
+    private void cancelScan() {
+        closeScanner();
+        if (!startWaitingUpdate() && code != null) reveal();
+    }
+
+    /** Step 2: fade the title out, then fade the 3 values in one by one. */
+    private void showValues(final String dn, final String dob, final String name) {
+        busy = true;
+        code = null;
+        title.animate().alpha(0f).setDuration(OUT_MS).setStartDelay(0);
+        String[] lines = {"DN: " + dn, "DOB: " + dob, "Full Name: " + name};
+        for (int i = 0; i < values.length; i++) {
+            values[i].setText(lines[i]);
+            values[i].setAlpha(0f);
+            values[i].animate().alpha(1f).setDuration(VALUE_IN_MS).setStartDelay(OUT_MS + i * VALUE_GAP_MS);
+        }
+        root.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                convert(dn, dob, name);
+            }
+        }, OUT_MS + (values.length - 1) * VALUE_GAP_MS + VALUE_IN_MS);
+    }
+
+    /** Step 3: the 3 values to SHA-256 to QR code, while the loader runs to 100%. */
+    private void convert(String dn, String dob, String name) {
+        final Bitmap made;
+        try {
+            made = draw(LoginCode.qr(LoginCode.fromId(dn, dob, name)));
+        } catch (Exception e) {
+            hideValues();
+            busy = false;
+            Toast.makeText(this, "That did not work. Scan your ID again.", Toast.LENGTH_LONG).show();
+            startWaitingUpdate();
+            return;
+        }
         loader.animate().cancel();
         loader.setProgress(0f);
         loader.setAlpha(1f);
-
-        final String id = readDeviceId();
-        run(0f, 0.4f, TO_CONNECTED_MS, new Runnable() {
-            @Override
-            public void run() {
-                if (id == null) {
-                    fail("Not found");
-                } else {
-                    showStatus("Connected", GREEN);
-                    makeCode(id);
-                }
-            }
-        });
-    }
-
-    /** Step 2: ID to SHA-256 to QR code, while the loader runs to 100%. */
-    private void makeCode(String id) {
-        final Bitmap made;
-        try {
-            made = draw(DeviceCode.qr(DeviceCode.sha256(id)));
-        } catch (Exception e) {
-            fail("Try again");
-            return;
-        }
-        run(0.4f, 1f, TO_DONE_MS, new Runnable() {
+        run(0f, 1f, CONVERT_MS, new Runnable() {
             @Override
             public void run() {
                 code = made;
                 busy = false;
-                if (waiting != null) {
-                    UpdateFeed.Info info = waiting;
-                    waiting = null;
-                    startUpdate(info);
-                } else {
-                    reveal();
-                }
+                hideValues();
+                if (!startWaitingUpdate()) reveal();
             }
         });
     }
 
-    /** The loader is already busy with an update, so connect now and show the code when it ends. */
-    private void connectDuringUpdate() {
-        String id = readDeviceId();
-        try {
-            if (id == null) {
-                fail("Not found");
-                return;
-            }
-            code = draw(DeviceCode.qr(DeviceCode.sha256(id)));
-            showStatus("Connected", GREEN);
-            busy = false;
-        } catch (Exception e) {
-            fail("Try again");
+    /** Fades the 3 values out, forgets them, and brings the title back. */
+    private void hideValues() {
+        for (final TextView value : values) {
+            value.animate().alpha(0f).setDuration(OUT_MS).setStartDelay(0).withEndAction(new Runnable() {
+                @Override
+                public void run() {
+                    value.setText("");
+                }
+            });
         }
+        title.animate().alpha(1f).setDuration(FADE_MS).setStartDelay(OUT_MS);
     }
 
-    /** Step 3: the loader is at 100%, so fade the QR code in. */
+    /** Step 4: the loader is at 100%, so fade the QR code in. */
     private void reveal() {
         BitmapDrawable image = new BitmapDrawable(getResources(), code);
         image.setFilterBitmap(true);
@@ -396,21 +459,13 @@ public final class LoginActivity extends Activity {
         loader.animate().alpha(0f).setDuration(400);
     }
 
-    private void fail(String label) {
-        showStatus(label, RED);
-        if (!updating) loader.animate().alpha(0f).setDuration(400);
-        root.postDelayed(new Runnable() {
-            @Override
-            public void run() {
-                busy = false;
-                showButton();
-                if (waiting != null) {
-                    UpdateFeed.Info info = waiting;
-                    waiting = null;
-                    startUpdate(info);
-                }
-            }
-        }, 2000);
+    /** Starts an update that was found during a scan. */
+    private boolean startWaitingUpdate() {
+        UpdateFeed.Info info = waiting;
+        waiting = null;
+        if (info == null || !visible) return false;
+        startUpdate(info);
+        return true;
     }
 
     // ---- automatic updates ----
@@ -445,7 +500,7 @@ public final class LoginActivity extends Activity {
                         if (file != null) {
                             ready = file;
                             if (!Installer.canBeSilent(LoginActivity.this)) installReady();
-                        } else if (busy) {
+                        } else if (busy || scanner != null) {
                             waiting = info;
                         } else {
                             startUpdate(info);
@@ -588,16 +643,6 @@ public final class LoginActivity extends Activity {
 
     private int installedVersion() throws PackageManager.NameNotFoundException {
         return getPackageManager().getPackageInfo(getPackageName(), 0).versionCode;
-    }
-
-    /**
-     * Android 10 and newer block normal apps from reading the IMEI, so this uses Android's own
-     * device ID. It stays the same when the app is updated or reinstalled with the same signing
-     * key, and changes after a factory reset.
-     */
-    private String readDeviceId() {
-        String id = Settings.Secure.getString(getContentResolver(), Settings.Secure.ANDROID_ID);
-        return id == null || id.isEmpty() ? null : id;
     }
 
     private void run(float from, float to, final long ms, final Runnable after) {

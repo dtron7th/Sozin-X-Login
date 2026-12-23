@@ -2,11 +2,13 @@
 
 A small Android window for logging in to Sozin-X.
 
-1. Tap **Connect to device**. The app finds this device's ID and the button is replaced by a green dot and **Connected**.
-2. The ID is turned into a SHA-256 value while the loader runs.
-3. At 100%, the SHA-256 fades in as a QR code.
+1. Tap **Scan ID**. A small camera window opens.
+2. Point it at the PDF417 barcode on the back of the ID. This is the same scanner sozin-x.com uses.
+3. The title fades out, and the DN, DOB and Full Name fade in one by one.
+4. The loader runs while the 3 values are turned into a SHA-256 value.
+5. At 100%, the values fade out and the SHA-256 fades in as a QR code.
 
-Android 10 and newer block normal apps from reading the IMEI, so the app uses Android's own device ID (`ANDROID_ID`).
+The 3 values are joined as `DN|DOB|Full Name` before hashing, for example `12345678|07/04/1990|Jordan Lee Sample`. The ID is read on the device. The values are not saved or sent anywhere.
 
 **Install:** open `Sozin-X Login.apk` on the tablet.
 
@@ -16,6 +18,6 @@ Android 10 and newer block normal apps from reading the IMEI, so the app uses An
 
 **Build:** run `build.sh` on Ubuntu (the packages it needs are listed at the top).
 
-**Keep the `signing` folder private and backed up.** Updates need the same key, and the device ID changes if the key changes. Git ignores this folder.
+**Keep the `signing` folder private and backed up.** Updates need the same key. Git ignores this folder.
 
-QR codes use ZXing (Apache 2.0). The font is Geist (OFL, in `app/assets/fonts`).
+QR codes use ZXing and the ID scanner uses zxing-cpp (both Apache 2.0). The font is Geist (OFL, in `app/assets/fonts`).
