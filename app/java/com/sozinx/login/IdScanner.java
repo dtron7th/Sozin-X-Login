@@ -33,10 +33,13 @@ final class IdScanner extends WebView {
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private Listener listener;
+    private boolean loaded;
+    private boolean wanted;
+    private boolean closed;
 
-    IdScanner(Context context, Listener target) {
+    /** Loads the scanner. The camera stays off until open() is called. */
+    IdScanner(Context context) {
         super(context);
-        listener = target;
         setBackgroundColor(Color.BLACK);
         setOverScrollMode(OVER_SCROLL_NEVER);
         setVerticalScrollBarEnabled(false);
@@ -75,8 +78,20 @@ final class IdScanner extends WebView {
         loadUrl(HOME + "/scanner/scanner.html");
     }
 
+    /** Turns the camera on and starts scanning. */
+    void open(Listener target) {
+        listener = target;
+        wanted = true;
+        startIfReady();
+    }
+
+    private void startIfReady() {
+        if (loaded && wanted && !closed) evaluateJavascript("window.SozinScan()", null);
+    }
+
     /** Turns the camera off. */
     void close() {
+        closed = true;
         listener = null;
         stopLoading();
         destroy();
@@ -101,6 +116,17 @@ final class IdScanner extends WebView {
     }
 
     private final class Bridge {
+        @JavascriptInterface
+        public void loaded() {
+            main.post(new Runnable() {
+                @Override
+                public void run() {
+                    loaded = true;
+                    startIfReady();
+                }
+            });
+        }
+
         @JavascriptInterface
         public void scanned(final String dn, final String dob, final String name) {
             main.post(new Runnable() {

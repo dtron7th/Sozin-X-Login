@@ -205,15 +205,80 @@
         ctx.setTransform(1, 0, 0, 1, 0, 0);
         return ctx.getImageData(0, 0, w, h);
     };
-    var measureTilt = function (part) {
-        var s = 480 / Math.max(part.w, part.h);
-        var w = smallCanvas.width = Math.round(part.w * s), h = smallCanvas.height = Math.round(part.h * s);
-        var vw = video.videoWidth * s, vh = video.videoHeight * s;
-        smallCtx.drawImage(video, (w - vw) / 2, (h - vh) / 2, vw, vh);
-        return estimateTilt(smallCtx.getImageData(0, 0, w, h));
+    // finds the busiest patch of bars. g: small gray picture (w x h), tilt in degrees. Answers in the small picture's pixels.
+    var locateBars = function (g, w, h, tilt) {
+        var B = 8, bw = Math.floor(w / B), bh = Math.floor(h / B), e = new Float32Array(bw * bh);
+        var c = Math.cos(tilt * Math.PI / 180), s = Math.sin(tilt * Math.PI / 180);
+        for (var y = 1; y < bh * B - 1; y++) {
+            for (var x = 1; x < bw * B - 1; x++) {
+                var i = y * w + x;
+                var gx = g[i + 1] - g[i - 1], gy = g[i + w] - g[i - w];
+                // changes along the rows of the barcode count, changes across them count against
+                var along = Math.abs(gx * c + gy * s), across = Math.abs(gy * c - gx * s);
+                e[((y / B) | 0) * bw + ((x / B) | 0)] += Math.min(60, Math.max(0, along - 0.5 * across));
+            }
+        }
+        var smooth = new Float32Array(e.length), peak = 0, at = 0;
+        for (var by = 0; by < bh; by++) {
+            for (var bx = 0; bx < bw; bx++) {
+                var sum = 0, n = 0;
+                for (var dy = -1; dy <= 1; dy++) {
+                    for (var dx = -2; dx <= 2; dx++) {
+                        var yy = by + dy, xx = bx + dx;
+                        if (yy >= 0 && yy < bh && xx >= 0 && xx < bw) { sum += e[yy * bw + xx]; n++; }
+                    }
+                }
+                var v = smooth[by * bw + bx] = sum / n;
+                if (v > peak) { peak = v; at = by * bw + bx; }
+            }
+        }
+        if (peak < B * B * 3) { return null; }
+        // everything joined to the peak that is at least a third as busy
+        var limit = peak * 0.35, done = new Uint8Array(e.length), stack = [at], minU = 1e9, maxU = -1e9, minV = 1e9, maxV = -1e9;
+        done[at] = 1;
+        while (stack.length) {
+            var k = stack.pop(), px = (k % bw + 0.5) * B, py = (((k / bw) | 0) + 0.5) * B;
+            var u = px * c + py * s, t = py * c - px * s;
+            if (u < minU) { minU = u; } if (u > maxU) { maxU = u; } if (t < minV) { minV = t; } if (t > maxV) { maxV = t; }
+            var kx = k % bw, ky = (k / bw) | 0;
+            [[1, 0], [-1, 0], [0, 1], [0, -1]].forEach(function (d) {
+                var nx = kx + d[0], ny = ky + d[1], j = ny * bw + nx;
+                if (nx >= 0 && nx < bw && ny >= 0 && ny < bh && !done[j] && smooth[j] >= limit) { done[j] = 1; stack.push(j); }
+            });
+        }
+        var long = maxU - minU + B, tall = maxV - minV + B, mu = (minU + maxU) / 2, mv = (minV + maxV) / 2;
+        if (long < w * 0.12 || long < tall * 1.3) { return null; }
+        return { x: mu * c - mv * s, y: mu * s + mv * c, w: long, h: tall };
     };
-    // every read gets a fresh picture: mostly plain reads, with clean-ups, other angles and the full view mixed in
-    var angles = [0, 2, -2, 4, -4, 8, -8, 14, -14, 20, -20, 28, -28];
+    // looks at a small copy of the camera picture: how far the bars are tilted, and where the barcode is
+    var SMALL = 640;
+    var look = function () {
+        var vw = video.videoWidth, vh = video.videoHeight, k = SMALL / Math.max(vw, vh);
+        var w = smallCanvas.width = Math.round(vw * k), h = smallCanvas.height = Math.round(vh * k);
+        smallCtx.drawImage(video, 0, 0, w, h);
+        var image = smallCtx.getImageData(0, 0, w, h);
+        var tilt = estimateTilt(image);
+        var box = locateBars(toGray(image), w, h, tilt);
+        return { tilt: tilt, box: box && { x: box.x / k, y: box.y / k, w: box.w / k, h: box.h / k } };
+    };
+    // only the barcode, straightened, at full sharpness
+    var grabBox = function (box, tilt) {
+        var bw = box.w * 1.12 + 60, bh = box.h * 1.25 + 60;
+        var k = Math.min(1, MAX_SIDE / bw);
+        var w = canvas.width = Math.round(bw * k), h = canvas.height = Math.round(bh * k);
+        ctx.fillStyle = '#808080';
+        ctx.fillRect(0, 0, w, h);
+        ctx.imageSmoothingQuality = 'high';
+        ctx.translate(w / 2, h / 2);
+        ctx.rotate(-tilt * Math.PI / 180);
+        ctx.scale(k, k);
+        ctx.drawImage(video, -box.x, -box.y, video.videoWidth, video.videoHeight);
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        return ctx.getImageData(0, 0, w, h);
+    };
+    // every read gets a fresh picture. Most are just the barcode, which is quick;
+    // whole pictures, clean-ups and other angles are mixed in for hard ones
+    var angles = [2, -2, 4, -4, 8, -8, 14, -14, 20, -20, 28, -28];
     var nextJob = function () {
         var time = video.currentTime;
         var job = pickJob();
@@ -221,11 +286,14 @@
         return job;
     };
     var pickJob = function () {
-        var f = frameIndex++, step = f % 6, round = Math.floor(f / 6);
+        var f = frameIndex++, step = f % 8, round = Math.floor(f / 8);
+        var seen = look();
+        if (seen.box && step !== 3 && step !== 7) {
+            return { image: grabBox(seen.box, seen.tilt), cleanup: step === 2 || step === 5 ? round * 2 + (step === 5 ? 1 : 0) : -1, straight: true };
+        }
         var part = visiblePart(1.15);
-        if (step === 5) { return { image: grab({ w: video.videoWidth, h: video.videoHeight }, -measureTilt(part)), cleanup: -1 }; }
-        if (step === 3) { return { image: grab(part, angles[round % angles.length]), cleanup: -1 }; }
-        return { image: grab(part, -measureTilt(part)), cleanup: step === 1 ? round * 2 : step === 4 ? round * 2 + 1 : -1 };
+        if (step === 7) { return { image: grab(part, angles[round % angles.length]), cleanup: -1 }; }
+        return { image: grab(part, -seen.tilt), cleanup: step === 5 ? round : -1 };
     };
     var gotResult = function (found, time) {
         if (!scanning) { return; }
@@ -234,7 +302,7 @@
     };
 
     // ---- readers ----
-    // two workers read different pictures at the same time
+    // a few workers read different pictures at the same time
     var startWorkers = function () {
         return Promise.all(['zxing-reader.js', 'reader.js'].map(function (file) {
             return fetch(file).then(function (r) { return r.text(); });
@@ -254,7 +322,7 @@
                 if (!scanning || !video.videoWidth) { setTimeout(send, 60); return; }
                 var job = nextJob();
                 time = job.time;
-                worker.postMessage({ pixels: job.image.data.buffer, width: job.image.width, height: job.image.height, cleanup: job.cleanup }, [job.image.data.buffer]);
+                worker.postMessage({ pixels: job.image.data.buffer, width: job.image.width, height: job.image.height, cleanup: job.cleanup, straight: !!job.straight }, [job.image.data.buffer]);
             };
             worker.onerror = function () { worker.terminate(); reject(new Error('worker')); };
             worker.onmessage = function (event) {
@@ -278,7 +346,7 @@
             var loop = function () {
                 if (!scanning || !video.videoWidth) { setTimeout(loop, 60); return; }
                 var job = nextJob();
-                window.SozinReader.read(job.image, job.cleanup).then(function (found) { gotResult(found, job.time); setTimeout(loop, 30); });
+                window.SozinReader.read(job.image, job.cleanup, job.straight).then(function (found) { gotResult(found, job.time); setTimeout(loop, 30); });
             };
             loop();
         });
@@ -343,7 +411,7 @@
     });
     // nothing spotted for a while usually means the focus is stuck: refocus on the middle
     var refocus = function () {
-        if (scanning && Date.now() - Math.max(scanStart, lastSeen) > 4000) { focusAt(0.5, 0.5); }
+        if (scanning && Date.now() - Math.max(scanStart, lastSeen) > 2500) { focusAt(0.5, 0.5); }
     };
     var lightOn = false;
     light.addEventListener('click', function () {
@@ -353,26 +421,35 @@
     });
     document.querySelector('.PDF417_Scanner_Close_Button').addEventListener('click', function () { SozinApp.closed(); });
 
-    try { audio = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { audio = null; }
+    // the readers load as soon as the app opens, so scanning can start the moment the camera does
     var readers = (window.Worker ? startWorkers() : Promise.reject()).catch(startOnPage);
-    // high resolution so the thin bars stay readable when the ID is held farther away
-    navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 2560 }, height: { ideal: 1440 } }, audio: false })
-        .then(function (s) {
-            track = s.getVideoTracks()[0];
-            tuneCamera();
-            video.srcObject = s;
-            return video.play();
-        })
-        .then(function () {
-            scanning = true;
-            scanStart = Date.now();
-            showStatus();
-            setInterval(showStatus, 200);
-            setInterval(refocus, 5000);
-            startNative();
-            return readers.catch(function () {
-                if (!window.BarcodeDetector) { status.textContent = 'The scanner could not start'; scanning = false; }
-            });
-        })
-        .catch(function () { status.textContent = 'The camera could not start'; });
+    readers.catch(function () {});
+    // the app calls this when Scan ID is tapped
+    var started = false;
+    window.SozinScan = function () {
+        if (started) { return; }
+        started = true;
+        try { audio = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { audio = null; }
+        // high resolution so the thin bars stay readable when the ID is held farther away
+        navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 2560 }, height: { ideal: 1440 } }, audio: false })
+            .then(function (s) {
+                track = s.getVideoTracks()[0];
+                tuneCamera();
+                video.srcObject = s;
+                return video.play();
+            })
+            .then(function () {
+                scanning = true;
+                scanStart = Date.now();
+                showStatus();
+                setInterval(showStatus, 200);
+                setInterval(refocus, 3000);
+                startNative();
+                return readers.catch(function () {
+                    if (!window.BarcodeDetector) { status.textContent = 'The scanner could not start'; scanning = false; }
+                });
+            })
+            .catch(function () { status.textContent = 'The camera could not start'; });
+    };
+    SozinApp.loaded();
 })();

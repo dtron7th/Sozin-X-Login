@@ -119,9 +119,10 @@ self.SozinReader = (function () {
     prepareEngine();
     return {
         // cleanup: which clean-up pass to use, or -1 for a plain read
-        read: function (image, cleanup) {
+        // straight: the picture is already cropped and straightened, so other directions can be skipped
+        read: function (image, cleanup, straight) {
             var pass = cleanup < 0 ? [null, 'LocalAverage'] : cleanups[cleanup % cleanups.length];
-            var options = { formats: ['PDF417'], tryHarder: true, tryRotate: true, tryInvert: false, tryDownscale: true, returnErrors: true, binarizer: pass[1], textMode: 'Plain', maxNumberOfSymbols: 2 };
+            var options = { formats: ['PDF417'], tryHarder: true, tryRotate: !straight, tryInvert: false, tryDownscale: true, returnErrors: true, binarizer: pass[1], textMode: 'Plain', maxNumberOfSymbols: 1 };
             return ZXingWASM.readBarcodes(pass[0] ? pass[0](image) : image, options).then(function (results) {
                 var texts = results.filter(function (r) { return r.isValid && r.text; }).map(function (r) { return r.text; });
                 return { texts: texts, seen: results.length > 0 };
@@ -134,7 +135,8 @@ if (typeof document === 'undefined') {
     self.onmessage = function (event) {
         var job = event.data;
         var image = new ImageData(new Uint8ClampedArray(job.pixels), job.width, job.height);
-        self.SozinReader.read(image, job.cleanup).then(function (found) { self.postMessage(found); });
+        self.SozinReader.read(image, job.cleanup, job.straight).then(function (found) { self.postMessage(found); });
     };
-    self.postMessage({ ready: true });
+    // one practice read, so the engine is warmed up before the first real picture
+    self.SozinReader.read(new ImageData(320, 120), -1, true).then(function () { self.postMessage({ ready: true }); });
 }

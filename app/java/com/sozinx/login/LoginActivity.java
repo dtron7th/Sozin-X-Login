@@ -70,7 +70,21 @@ public final class LoginActivity extends Activity {
     private TextView title, button, updatingText;
     private final TextView[] values = new TextView[3];
     private FrameLayout scannerWindow;
-    private IdScanner scanner;
+    private IdScanner scanner;           // the open camera window
+    private IdScanner warm;              // the next one, loaded ahead of time with its camera off
+    private final Runnable warmUp = new Runnable() {
+        @Override
+        public void run() {
+            if (!visible || warm != null || scanner != null) return;
+            try {
+                warm = new IdScanner(LoginActivity.this);
+                scannerWindow.addView(warm, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            } catch (RuntimeException e) {
+                warm = null; // Android System WebView is not ready; Scan ID tries again
+            }
+        }
+    };
     private CloseButton close;
     private LoaderView loader;
     private ImageView qrView;
@@ -116,6 +130,7 @@ public final class LoginActivity extends Activity {
         visible = true;
         root.removeCallbacks(checkAgain);
         root.post(checkAgain);
+        root.postDelayed(warmUp, 300);
     }
 
     @Override
@@ -123,6 +138,7 @@ public final class LoginActivity extends Activity {
         visible = false;
         root.removeCallbacks(checkAgain);
         if (scanner != null) cancelScan();
+        coolDown();
         // Android closes an app while it replaces it, so the new version goes in once the window is shut.
         if (Installer.canBeSilent(this)) installReady();
         super.onStop();
@@ -132,6 +148,7 @@ public final class LoginActivity extends Activity {
     protected void onDestroy() {
         worker.shutdown();
         if (scanner != null) closeScanner();
+        coolDown();
         if (flash != null) flash.cancel();
         if (loading != null) {
             loading.removeAllUpdateListeners();
@@ -318,28 +335,15 @@ public final class LoginActivity extends Activity {
             return;
         }
         hideCode();
-        try {
-            scanner = new IdScanner(this, new IdScanner.Listener() {
-                @Override
-                public void onScanned(String dn, String dob, String name) {
-                    closeScanner();
-                    showValues(dn, dob, name);
-                }
-
-                @Override
-                public void onClosed() {
-                    cancelScan();
-                }
-            });
-        } catch (RuntimeException e) {
-            // Android System WebView is turned off or being updated.
+        root.removeCallbacks(warmUp);
+        if (warm == null) warmUp.run();
+        if (warm == null) {
             Toast.makeText(this, "The scanner could not start. Try again in a minute.", Toast.LENGTH_LONG).show();
             cancelScan();
             return;
         }
-        scannerWindow.removeAllViews();
-        scannerWindow.addView(scanner, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        scanner = warm;
+        warm = null;
         scannerWindow.animate().cancel();
         scannerWindow.setAlpha(0f);
         scannerWindow.setScaleX(0.94f);
@@ -347,6 +351,18 @@ public final class LoginActivity extends Activity {
         scannerWindow.setVisibility(View.VISIBLE);
         scannerWindow.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(350)
                 .setInterpolator(new DecelerateInterpolator(2f));
+        scanner.open(new IdScanner.Listener() {
+            @Override
+            public void onScanned(String dn, String dob, String name) {
+                closeScanner();
+                showValues(dn, dob, name);
+            }
+
+            @Override
+            public void onClosed() {
+                cancelScan();
+            }
+        });
     }
 
     @Override
@@ -373,6 +389,15 @@ public final class LoginActivity extends Activity {
         }
     }
 
+    /** Drops the scanner that was loaded ahead of time. */
+    private void coolDown() {
+        root.removeCallbacks(warmUp);
+        if (warm == null) return;
+        scannerWindow.removeView(warm);
+        warm.close();
+        warm = null;
+    }
+
     private void closeScanner() {
         final IdScanner old = scanner;
         scanner = null;
@@ -387,6 +412,8 @@ public final class LoginActivity extends Activity {
         // The window stays black while it fades; the camera goes off right away.
         scannerWindow.removeView(old);
         old.close();
+        root.removeCallbacks(warmUp);
+        root.postDelayed(warmUp, 1500);
     }
 
     /** Closed without a scan: put things back the way they were. */
