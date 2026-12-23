@@ -3,3 +3,8 @@ build/
 signing/
 *.keystore
 *.jks
+# account server secrets: never put these on GitHub
+server/private/
+server/node_modules/
+.env*
+.neon

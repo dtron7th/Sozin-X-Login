@@ -1,0 +1,8 @@
+{
+  "name": "sozin-x-accounts",
+  "private": true,
+  "type": "module",
+  "scripts": { "build": "esbuild src/index.js --bundle --platform=node --format=esm --target=node22 --external:pg-native --outfile=dist/index.mjs --banner:js=\"import{createRequire}from'node:module';const require=createRequire(import.meta.url);\"" },
+  "dependencies": { "pg": "^8.16.0" },
+  "devDependencies": { "esbuild": "^0.28.0" }
+}
