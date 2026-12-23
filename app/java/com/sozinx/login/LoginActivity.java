@@ -1,5 +1,6 @@
 package com.sozinx.login;
 
+import android.animation.ObjectAnimator;
 import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.content.Context;
@@ -24,6 +25,7 @@ import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
 import android.view.Window;
 import android.view.WindowManager;
+import android.view.animation.AccelerateDecelerateInterpolator;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -54,16 +56,18 @@ public final class LoginActivity extends Activity {
     private static final long TO_CONNECTED_MS = 700;
     private static final long TO_DONE_MS = 1100;
     private static final long FADE_MS = 650;
-    private static final long UPDATE_MIN_MS = 1500; // a small update still shows a smooth loader
+    private static final long FLASH_MS = 700; // half a flash of "Updating..."
+    private static final long UPDATE_MIN_MS = 2800; // a small update still shows a smooth loader
 
     private FrameLayout root;
-    private TextView title, button, status;
+    private TextView title, button, status, updatingText;
     private View dot;
     private CloseButton close;
     private LinearLayout statusRow;
     private LoaderView loader;
     private ImageView qrView;
     private ValueAnimator loading;
+    private ObjectAnimator flash;
     private boolean busy;
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -117,6 +121,7 @@ public final class LoginActivity extends Activity {
     @Override
     protected void onDestroy() {
         worker.shutdown();
+        if (flash != null) flash.cancel();
         if (loading != null) {
             loading.removeAllUpdateListeners();
             loading.cancel();
@@ -185,6 +190,10 @@ public final class LoginActivity extends Activity {
         qrView.setBackground(card);
         root.addView(qrView);
 
+        updatingText = text(geist, "Updating...");
+        updatingText.setAlpha(0f);
+        root.addView(updatingText);
+
         loader = new LoaderView(this);
         loader.setAlpha(0f);
         root.addView(loader);
@@ -243,6 +252,10 @@ public final class LoginActivity extends Activity {
 
         int qr = Math.round(h * 0.345f);
         place(qrView, qr, qr, Gravity.TOP | Gravity.CENTER_HORIZONTAL, 0, Math.round(h * 0.571f), 0, 0);
+
+        size(updatingText, pillHeight * 0.38f);
+        place(updatingText, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, 0, 0, 0, Math.round(h * 0.075f));
 
         int inset = Math.round(w * 0.03f);
         place(loader, w - 2 * inset, dp(3), Gravity.BOTTOM | Gravity.LEFT, inset, 0, 0, Math.round(h * 0.032f));
@@ -464,6 +477,7 @@ public final class LoginActivity extends Activity {
         loader.animate().cancel();
         loader.setProgress(0f);
         loader.setAlpha(1f);
+        startFlash();
         final long started = SystemClock.uptimeMillis();
         worker.execute(new Runnable() {
             @Override
@@ -510,6 +524,7 @@ public final class LoginActivity extends Activity {
 
     private void finishUpdate(boolean ok) {
         updating = false;
+        stopFlash();
         if (ok) {
             ready = updateFile();
         }
@@ -520,6 +535,23 @@ public final class LoginActivity extends Activity {
         }
         // Silent: wait until the window closes. Otherwise Android's prompt needs the window open.
         if (ok && visible != Installer.canBeSilent(this)) installReady();
+    }
+
+    /** "Updating..." softly fades in and out until the update is done. */
+    private void startFlash() {
+        updatingText.animate().cancel();
+        flash = ObjectAnimator.ofFloat(updatingText, View.ALPHA, 0f, 1f);
+        flash.setDuration(FLASH_MS);
+        flash.setInterpolator(new AccelerateDecelerateInterpolator());
+        flash.setRepeatMode(ValueAnimator.REVERSE);
+        flash.setRepeatCount(ValueAnimator.INFINITE);
+        flash.start();
+    }
+
+    private void stopFlash() {
+        if (flash != null) flash.cancel();
+        flash = null;
+        updatingText.animate().alpha(0f).setDuration(250);
     }
 
     private void hideCode() {
