@@ -7,8 +7,9 @@ A small Android window for logging in to Sozin-X.
 3. The title fades out, and the DN, DOB and Full Name fade in one by one.
 4. The loader runs while the 3 values are turned into a SHA-256 value.
 5. At 100%, the values fade out and the SHA-256 fades in as a QR code.
+6. Tapping the QR code closes the app and opens `https://sozin-x.com/#login=<SHA-256>`, where the website finishes the login.
 
-The 3 values are joined as `DN|DOB|Full Name` before hashing, for example `12345678|07/04/1990|Jordan Lee Sample`. The ID is read on the device. The values are not saved or sent anywhere.
+The 3 values are joined as `DN|DOB|Full Name` before hashing, for example `12345678|07/04/1990|Jordan Lee Sample`. The ID is read on the device. The 3 values are not saved or sent anywhere; only the SHA-256 goes to the website.
 
 **Install:** open `Sozin-X Login.apk` on the tablet.
 

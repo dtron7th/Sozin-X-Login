@@ -51,6 +51,8 @@ public final class LoginActivity extends Activity {
     // Where updates come from: the files at the top of the GitHub repo.
     private static final String UPDATE_INFO =
             "https://raw.githubusercontent.com/dtron7th/Sozin-X-Login/main/version.json";
+    // The part after # stays in the browser: it is never sent to the web host.
+    private static final String LOGIN_PAGE = "https://sozin-x.com/#login=";
     private static final long CHECK_EVERY_MS = 10 * 60 * 1000;
 
     private static final int INK = 0xFF16202B;
@@ -77,6 +79,7 @@ public final class LoginActivity extends Activity {
     private boolean busy;
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private String login;                // the SHA-256 inside the QR code
     private Bitmap code;                 // the finished QR code, once an ID is scanned
     private boolean visible;
     private boolean checking;
@@ -188,7 +191,13 @@ public final class LoginActivity extends Activity {
 
         qrView = new ImageView(this);
         qrView.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        qrView.setContentDescription("Login QR code");
+        qrView.setContentDescription("Log in to Sozin-X");
+        qrView.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openWebsite();
+            }
+        });
         qrView.setVisibility(View.INVISIBLE);
         GradientDrawable card = new GradientDrawable();
         card.setColor(Color.WHITE);
@@ -390,6 +399,7 @@ public final class LoginActivity extends Activity {
     private void showValues(final String dn, final String dob, final String name) {
         busy = true;
         code = null;
+        login = null;
         title.animate().alpha(0f).setDuration(OUT_MS).setStartDelay(0);
         String[] lines = {"DN: " + dn, "DOB: " + dob, "Full Name: " + name};
         for (int i = 0; i < values.length; i++) {
@@ -407,9 +417,11 @@ public final class LoginActivity extends Activity {
 
     /** Step 3: the 3 values to SHA-256 to QR code, while the loader runs to 100%. */
     private void convert(String dn, String dob, String name) {
+        final String hash;
         final Bitmap made;
         try {
-            made = draw(LoginCode.qr(LoginCode.fromId(dn, dob, name)));
+            hash = LoginCode.fromId(dn, dob, name);
+            made = draw(LoginCode.qr(hash));
         } catch (Exception e) {
             hideValues();
             busy = false;
@@ -424,6 +436,7 @@ public final class LoginActivity extends Activity {
             @Override
             public void run() {
                 code = made;
+                login = hash;
                 busy = false;
                 hideValues();
                 if (!startWaitingUpdate()) reveal();
@@ -457,6 +470,21 @@ public final class LoginActivity extends Activity {
         qrView.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(FADE_MS)
                 .setInterpolator(new DecelerateInterpolator(2f));
         loader.animate().alpha(0f).setDuration(400);
+    }
+
+    /** Step 5: the QR code was tapped, so hand the login to sozin-x.com and close this window. */
+    private void openWebsite() {
+        if (login == null || busy || updating || scanner != null) return;
+        Intent page = new Intent(Intent.ACTION_VIEW, Uri.parse(LOGIN_PAGE + login));
+        page.addCategory(Intent.CATEGORY_BROWSABLE);
+        page.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            startActivity(page);
+        } catch (RuntimeException e) {
+            Toast.makeText(this, "No web browser was found on this device.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        finishAndRemoveTask();
     }
 
     /** Starts an update that was found during a scan. */
