@@ -69,7 +69,7 @@ public final class LoginActivity extends Activity {
     private static final long UPDATE_MIN_MS = 2800; // a small update still shows a smooth loader
 
     private FrameLayout root;
-    private TextView title, button, updatingText;
+    private TextView title, button, updatingText, tapHint;
     private final TextView[] values = new TextView[3];
     private HashView hashText;
     private FrameLayout scannerWindow;
@@ -229,6 +229,10 @@ public final class LoginActivity extends Activity {
         qrView.setBackground(card);
         root.addView(qrView);
 
+        tapHint = text(geist, "Tap the QR code to login");
+        tapHint.setAlpha(0f);
+        root.addView(tapHint);
+
         updatingText = text(geist, "Updating...");
         updatingText.setAlpha(0f);
         root.addView(updatingText);
@@ -310,6 +314,11 @@ public final class LoginActivity extends Activity {
 
         int qr = Math.round(h * 0.345f);
         place(qrView, qr, qr, Gravity.TOP | Gravity.CENTER_HORIZONTAL, 0, Math.round(h * 0.571f), 0, 0);
+
+        // in the blue part of the wallpaper, up and to the right of the QR code
+        size(tapHint, h * 0.052f);
+        place(tapHint, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.RIGHT, 0, Math.round(h * 0.455f), edge, 0);
 
         size(updatingText, pillHeight * 0.38f);
         place(updatingText, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -531,7 +540,7 @@ public final class LoginActivity extends Activity {
         title.animate().alpha(1f).setDuration(FADE_MS).setStartDelay(OUT_MS);
     }
 
-    /** Step 4: the loader is at 100%, so fade the QR code in. */
+    /** Step 4: the loader is at 100%, so fade the QR code in, then the text that says to tap it. */
     private void reveal() {
         BitmapDrawable image = new BitmapDrawable(getResources(), code);
         image.setFilterBitmap(true);
@@ -543,6 +552,9 @@ public final class LoginActivity extends Activity {
         qrView.setVisibility(View.VISIBLE);
         qrView.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(FADE_MS)
                 .setInterpolator(new DecelerateInterpolator(2f));
+        tapHint.animate().cancel();
+        tapHint.setAlpha(0f);
+        tapHint.animate().alpha(1f).setDuration(FADE_MS).setStartDelay(FADE_MS);
         loader.animate().alpha(0f).setDuration(400);
     }
 
@@ -712,6 +724,8 @@ public final class LoginActivity extends Activity {
     }
 
     private void hideCode() {
+        tapHint.animate().cancel();
+        tapHint.animate().alpha(0f).setDuration(250).setStartDelay(0);
         qrView.animate().cancel();
         if (qrView.getVisibility() != View.VISIBLE) return;
         qrView.animate().alpha(0f).setDuration(250).withEndAction(new Runnable() {
